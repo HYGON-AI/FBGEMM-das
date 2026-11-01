@@ -398,7 +398,7 @@ batch_index_select_dim0_codegen_forward_cuda(
     {%- endif %}
     {%- if vbe and not dense %}
     const bool is_experimental,
-    std::optional<Tensor> vbe_output
+    const std::optional<Tensor>& vbe_output
     {%- else %}
     const bool is_experimental
     {%- endif %}
