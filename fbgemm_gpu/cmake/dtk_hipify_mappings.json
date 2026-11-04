@@ -1,0 +1,9 @@
+{
+  "custom_map": {
+    "CUdevprop_st": "hipDeviceProp_t_v2",
+    "CUdevprop": "hipDeviceProp_t_v2",
+    "cudaDeviceProp": "hipDeviceProp_t_v2",
+    "cuDeviceGetProperties": "hipGetDeviceProperties_v2",
+    "cudaGetDeviceProperties": "hipGetDeviceProperties_v2"
+  }
+}

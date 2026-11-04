@@ -242,11 +242,22 @@ if(FBGEMM_BUILD_VARIANT STREQUAL BUILD_VARIANT_ROCM)
   # Note that .H sources are not automatically HIPified, so if they reference
   # CUDA-specific code, e.g. `#include <c10/cuda/CUDAStream.h>`, they will need
   # to be updated with `#ifdef USE_ROCM` guards.
+  set(hipify_custom_map_args)
+  if(FBGEMM_HIPIFY_CUSTOM_MAP_FILE)
+    if(NOT EXISTS "${FBGEMM_HIPIFY_CUSTOM_MAP_FILE}")
+      message(FATAL_ERROR "HIPify custom map not found: ${FBGEMM_HIPIFY_CUSTOM_MAP_FILE}")
+    endif()
+    list(APPEND hipify_custom_map_args
+      CUSTOM_MAP_FILE "${FBGEMM_HIPIFY_CUSTOM_MAP_FILE}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+      "${FBGEMM_HIPIFY_CUSTOM_MAP_FILE}")
+  endif()
   hipify(
     CUDA_SOURCE_DIR
       ${PROJECT_SOURCE_DIR}
     HEADER_INCLUDE_DIR
-      ${include_dirs_for_hipification})
+      ${include_dirs_for_hipification}
+    ${hipify_custom_map_args})
 
   BLOCK_PRINT(
     "HIPify Sources"
