@@ -37,7 +37,9 @@ struct CUDAHostMappedContext {
       void (*dealloc_fn)(void*) = nullptr)
       : ptr_(ptr),
         cuda_device_(cuda_device),
-        dealloc_fn_(dealloc_fn ? dealloc_fn : &free) {}
+        // HIP declares host and device overloads; give address resolution a type.
+        dealloc_fn_(
+            dealloc_fn ? dealloc_fn : static_cast<void (*)(void*)>(&free)) {}
 
   ~CUDAHostMappedContext() {
     at::cuda::OptionalCUDAGuard device_guard(cuda_device_);
