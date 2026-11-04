@@ -157,6 +157,7 @@ class MergePooledEmbeddingsTest(unittest.TestCase):
         with contextlib.ExitStack() as stack:
             if non_default_stream:
                 for stream in streams:
+                    stream.wait_stream(torch.cuda.current_stream(stream.device))
                     stack.enter_context(torch.cuda.stream(stream))
             output = torch.ops.fbgemm.merge_pooled_embeddings(
                 pooled_ad_embeddings, uncat_size, batch_indices.device, dim
@@ -380,9 +381,18 @@ class MergePooledEmbeddingsTest(unittest.TestCase):
         # The allocator setting is process-global, so restore whatever the rest of
         # the suite was running with before handing control back.
         previous_allocator_settings = torch._C._accelerator_getAllocatorSettings()
-        self.addCleanup(
-            torch._C._accelerator_setAllocatorSettings, previous_allocator_settings
-        )
+        previous_expandable = torch.cuda.memory._snapshot()["allocator_settings"][
+            "expandable_segments"
+        ]
+
+        def restore_allocator_settings() -> None:
+            # Replaying an empty config leaves the active expandable_segments flag set.
+            torch._C._accelerator_setAllocatorSettings(
+                f"expandable_segments:{previous_expandable}"
+            )
+            torch._C._accelerator_setAllocatorSettings(previous_allocator_settings)
+
+        self.addCleanup(restore_allocator_settings)
         torch._C._accelerator_setAllocatorSettings("expandable_segments:True")
 
         src = torch.randn(32 * 1024, 512, dtype=torch.float16, device="cuda:1")
