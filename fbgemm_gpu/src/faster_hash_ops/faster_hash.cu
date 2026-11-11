@@ -412,9 +412,16 @@ __global__ void process_item_zch(
           metadata, output_index + offset, metadata_val);
       // don't update freq counter for reserved slots
     }
+#if defined(PYTORCH_DTK_VERSION)
+    if (identity_slot != -1) {
+      update_metadata<METADATA_COUNT>(
+          metadata, identity_slot + offset, metadata_val);
+    }
+#endif
 
     while (max_probe_local-- > 0 && opt_in) {
       auto insert_idx = output_index + offset;
+#if !defined(PYTORCH_DTK_VERSION)
       if (check_and_maybe_update_slot<READONLY, TIdentity>(
               &identities[insert_idx][0], identity, old_value)) {
         update_metadata<METADATA_COUNT>(metadata, insert_idx, metadata_val);
@@ -435,6 +442,33 @@ __global__ void process_item_zch(
           break;
         }
       }
+#else
+      const bool hit = check_and_maybe_update_slot<READONLY, TIdentity>(
+          &identities[insert_idx][0], identity, old_value);
+      if (hit) {
+        update_metadata<METADATA_COUNT>(metadata, insert_idx, metadata_val);
+        increment_freq_counter<ID_FREQ>(runtime_meta, insert_idx);
+      }
+      asm volatile("" ::: "memory");
+
+      bool evicted = false;
+      if (!hit && identity_slot == -1 &&
+          check_evict<METADATA_COUNT>(
+              metadata, insert_idx, eviction_threshold, metadata_val)) {
+        auto current_slot_value =
+            CAS<TIdentity>(&identities[insert_idx][0], old_value, identity);
+        if (current_slot_value == old_value || current_slot_value == identity) {
+          evict_slots[process_index] = insert_idx;
+          update_metadata<METADATA_COUNT>(metadata, insert_idx, metadata_val);
+          reset_freq_counter<ID_FREQ>(runtime_meta, insert_idx);
+          evicted = true;
+        }
+      }
+      asm volatile("" ::: "memory");
+      if (hit || evicted) {
+        break;
+      }
+#endif
 
       output_index = next_output_index(output_index, opt_in_block_size);
     }
@@ -531,6 +565,12 @@ __global__ void process_item_zch(
         offset,
         opt_in_block_size,
         max_probe);
+#if defined(PYTORCH_DTK_VERSION)
+    if (identity_slot != -1) {
+      update_metadata<METADATA_COUNT>(
+          metadata, identity_slot + offset, metadata_val);
+    }
+#endif
 
     bool opt_in = true;
     if (identity_slot == -1 && opt_in_rands != nullptr &&
@@ -552,6 +592,7 @@ __global__ void process_item_zch(
     TIdentity min_slot_identity = kDefaultTensor;
     while (max_probe_local-- > 0 && opt_in) {
       auto insert_idx = output_index + offset;
+#if !defined(PYTORCH_DTK_VERSION)
       if (check_and_maybe_update_slot<READONLY, TIdentity>(
               &identities[insert_idx][0], identity, old_value)) {
         update_metadata_lru<METADATA_COUNT>(
@@ -559,6 +600,19 @@ __global__ void process_item_zch(
         increment_freq_counter<ID_FREQ>(runtime_meta, insert_idx);
         break;
       }
+#else
+      const bool hit = check_and_maybe_update_slot<READONLY, TIdentity>(
+          &identities[insert_idx][0], identity, old_value);
+      if (hit) {
+        update_metadata_lru<METADATA_COUNT>(
+            metadata, insert_idx, metadata_val, process_lock);
+        increment_freq_counter<ID_FREQ>(runtime_meta, insert_idx);
+      }
+      asm volatile("" ::: "memory");
+      if (hit) {
+        break;
+      }
+#endif
 
       min_index = check_min<METADATA_COUNT, TIdentity>(
           process_index,
