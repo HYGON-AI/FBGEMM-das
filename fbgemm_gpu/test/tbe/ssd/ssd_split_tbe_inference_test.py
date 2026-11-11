@@ -2129,3 +2129,10 @@ class SSDInferenceAMDSupportTest(unittest.TestCase):
                 -1,
                 f"Entry idx={idx} at set={target_set}, slot={slot} should be invalidated",
             )
+
+
+if getattr(torch.version, "__hcu_version__", None):
+    SSDInferenceHCUSupportTest = SSDInferenceAMDSupportTest
+    SSDInferenceHCUSupportTest.__name__ = "SSDInferenceHCUSupportTest"
+    SSDInferenceHCUSupportTest.__qualname__ = SSDInferenceHCUSupportTest.__name__
+    del SSDInferenceAMDSupportTest

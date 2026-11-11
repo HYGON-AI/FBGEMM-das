@@ -842,7 +842,8 @@ class SplitTableBatchedEmbeddingBagsCodegen(nn.Module):
         cache_precision = (
             weights_precision if cache_precision is None else cache_precision
         )
-        self.log(f"[AMD FP16 TEST] {cache_precision=}")
+        vendor = "HCU" if getattr(torch.version, "__hcu_version__", None) else "AMD"
+        self.log(f"[{vendor} FP16 TEST] {cache_precision=}")
 
         self.output_dtype: int = output_dtype.as_int()
         assert (

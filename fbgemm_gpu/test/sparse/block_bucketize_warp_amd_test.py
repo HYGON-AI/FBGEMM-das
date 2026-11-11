@@ -124,3 +124,10 @@ class BlockBucketizeWarpAmdTest(unittest.TestCase):
                 torch.testing.assert_close(
                     permute_gpu, unbucketize_permute_ref, rtol=0, atol=0, msg=msg
                 )
+
+
+if getattr(torch.version, "__hcu_version__", None):
+    BlockBucketizeWarpHcuTest = BlockBucketizeWarpAmdTest
+    BlockBucketizeWarpHcuTest.__name__ = "BlockBucketizeWarpHcuTest"
+    BlockBucketizeWarpHcuTest.__qualname__ = BlockBucketizeWarpHcuTest.__name__
+    del BlockBucketizeWarpAmdTest

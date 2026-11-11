@@ -56,9 +56,11 @@ if (DEFINED FBGEMM_BUILD_VARIANT)
 
 elseif(((EXISTS "/opt/rocm/") OR (EXISTS $ENV{ROCM_PATH})) AND
   (NOT EXISTS "/bin/nvcc"))
-  message(
-    "AMD GPU has been detected; will default to ROCm build"
-  )
+  if(NOT "$ENV{DTKROOT}" STREQUAL "" AND "$ENV{ROCM_PATH}" STREQUAL "$ENV{DTKROOT}")
+    message("HCU GPU has been detected; will default to ROCm build")
+  else()
+    message("AMD GPU has been detected; will default to ROCm build")
+  endif()
   set(FBGEMM_BUILD_VARIANT "${BUILD_VARIANT_ROCM}")
 
 else()

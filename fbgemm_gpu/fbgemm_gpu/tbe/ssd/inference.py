@@ -471,10 +471,14 @@ class SSDIntNBitTableBatchedEmbeddingBags(nn.Module):
             self.fp8_exponent_bias = -1
 
         if IS_ROCM:
+            vendor = (
+                "HCU" if getattr(torch.version, "__hcu_version__", None) else "AMD"
+            )
             logging.info(
                 "SSD TBE inference running on ROCm with ASSOC=%d "
-                "(matching AMD 64-wide wavefronts).",
+                "(matching %s 64-wide wavefronts).",
                 ASSOC,
+                vendor,
             )
 
         # Read-write lock for concurrent inference + streaming updates.

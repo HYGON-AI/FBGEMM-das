@@ -46,3 +46,10 @@ class IndexSelectAmdTest(unittest.TestCase):
             rtol=0,
             msg="grad_input mismatch at the ROCm column-tile cache boundary",
         )
+
+
+if getattr(torch.version, "__hcu_version__", None):
+    IndexSelectHcuTest = IndexSelectAmdTest
+    IndexSelectHcuTest.__name__ = "IndexSelectHcuTest"
+    IndexSelectHcuTest.__qualname__ = IndexSelectHcuTest.__name__
+    del IndexSelectAmdTest

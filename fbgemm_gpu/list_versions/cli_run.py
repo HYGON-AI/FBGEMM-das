@@ -8,6 +8,7 @@
 # pyre-strict
 
 import logging
+import shutil
 import subprocess
 from datetime import datetime
 
@@ -139,9 +140,15 @@ def cli_run(
 
     cli.run("fw-util all --version")
 
-    cli.run("amd-smi firmware")
-    cli.run("amd-smi version")
-    cli.run("amd-smi static")
+    if getattr(torch.version, "__hcu_version__", None):
+        hy_smi = shutil.which("hy-smi") or "/opt/hyhal/bin/hy-smi"
+        cli.run([hy_smi, "--showfwinfo"])
+        cli.run([hy_smi, "--version"])
+        cli.run([hy_smi, "--showhw"])
+    else:
+        cli.run("amd-smi firmware")
+        cli.run("amd-smi version")
+        cli.run("amd-smi static")
 
     if len(csv):
         cli.save(csv)

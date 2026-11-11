@@ -1368,11 +1368,12 @@ class IntNBitTableBatchedEmbeddingBagsCodegen(nn.Module):
         cache_sets: int,
         cache_reserved_memory: float,
     ) -> None:
+        vendor = "HCU" if getattr(torch.version, "__hcu_version__", None) else "AMD"
         assert self.cache_assoc in [
             1,
             32,
             64,
-        ], "Only 1-way or 32-way(64-way for AMD) implmeneted for now"
+        ], f"Only 1-way or 32-way(64-way for {vendor}) implmeneted for now"
 
         self.cache_algorithm = cache_algorithm
         # pyre-ignore[16]
