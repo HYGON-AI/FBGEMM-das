@@ -1,0 +1,304 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+
+name: pr-test
+
+on:
+  # pull_request_target 在 base 仓库上下文运行, fork PR 才能读取仓库/组织变量
+  pull_request_target:
+    branches:
+      - v1.9.0-hcu
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - labeled
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-test-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  MAX_JOBS: "32"
+  PYPI_URL: ${{ vars.PYPI_URL }}
+  RESOURCE_SERVER_URL: ${{ vars.RESOURCE_SERVER_URL }}
+  PYTORCH_ROCM_ARCH: "gfx936;gfx938"
+
+jobs:
+  build:
+    name: build (dtk${{ matrix.dtk_version }}, torch${{ matrix.torch_version }}, py${{ matrix.py_version }})
+    # 只有打了 ready hcu 标签的 PR 才跑; 打其它标签或未加标签时不触发
+    if: >-
+      contains(github.event.pull_request.labels.*.name, 'ready hcu') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'ready hcu')
+    # 编译不占卡, 使用 hygon-build 池
+    runs-on: hygon-build
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - dtk_version: "26.10"
+            pip_index_suffix: nightly/dtk2610/+simple/
+            torch_version: "2.14.1"
+            triton_version: "3.8.0"
+            py_version: "3.12"
+    env:
+      TORCH_VERSION: ${{ matrix.torch_version }}
+      TRITON_VERSION: ${{ matrix.triton_version }}
+      DTK_VERSION: ${{ matrix.dtk_version }}
+    container:
+      # DTK 基础镜像, 自带 /opt/dtk 与 gcc-toolset-13; 设备与共享内存由 ARC job 模板注入
+      image: ${{ vars.HARBOR_SITE }}/hcu/base/dtk:${{ matrix.dtk_version }}-rockylinux8.6-py${{ matrix.py_version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # base 仓库中的 PR head ref, 兼容 fork PR
+          ref: refs/pull/${{ github.event.pull_request.number }}/head
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+
+      - name: 配置内网 pip 源
+        shell: bash
+        run: |
+          {
+            echo "PIP_INDEX_URL=${PYPI_URL}/${{ matrix.pip_index_suffix }}"
+            echo "PIP_TRUSTED_HOST=${PYPI_URL#*://}"
+          } >> "${GITHUB_ENV}"
+
+      - name: 合入最新 v1.9.0-hcu
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+          target_sha="$(git rev-parse origin/v1.9.0-hcu)"
+          git -c user.name='FBGEMM CI' -c user.email='ci@localhost' \
+              merge --no-edit "${target_sha}"
+          git submodule update --init --recursive
+          echo "Integrated v1.9.0-hcu ${target_sha}"
+
+      - name: 安装 AICC
+        shell: bash
+        run: |
+          set -euo pipefail
+          wget -O /tmp/hcu_llvm_installer.sh "${RESOURCE_SERVER_URL}/ai_cc/Nightly/hcu_llvm_installer.sh"
+          bash /tmp/hcu_llvm_installer.sh
+          rm -f /tmp/hcu_llvm_installer.sh
+
+      - name: 安装 torch、triton 与编译依赖
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install --no-cache-dir \
+            "torch==${TORCH_VERSION}" \
+            "triton==${TRITON_VERSION}"
+          python3 -m pip install --no-cache-dir -r fbgemm_gpu/requirements.txt
+
+      - name: 编译 FBGEMM Core wheel
+        shell: bash
+        run: |
+          set -eo pipefail
+          # DTK 的 env.sh 可能引用未初始化变量, 在 set -u 之前加载
+          if [ -f /opt/rh/gcc-toolset-13/enable ]; then
+            # shellcheck disable=SC1091
+            source /opt/rh/gcc-toolset-13/enable
+          fi
+          # shellcheck disable=SC1091
+          source /opt/dtk/env.sh
+          export LD_LIBRARY_PATH="/opt/mpi/lib:${LD_LIBRARY_PATH:-}"
+          export PYTORCH_ROCM_ARCH="gfx936;gfx938"
+          set -u
+
+          torch_libs=$(python3 -c 'import os, torch; print(os.path.join(os.path.dirname(os.path.dirname(torch.__file__)), "torch.libs"))')
+          gflags=("${torch_libs}"/libgflags-*.so*)
+          glog=("${torch_libs}"/libglog-*.so*)
+          test -f "${gflags[0]}" && test -f "${glog[0]}"
+
+          cd fbgemm_gpu
+          BUILD_FROM_NOVA=0 BUILD_ROCM_VERSION=7.2 \
+            python3 setup.py bdist_wheel --dist-dir "${PWD}/../build/rocm/wheels" \
+              --build-target default --build-variant rocm --package_channel release \
+              "-DFBGEMM_HIPIFY_CUSTOM_MAP_FILE=${PWD}/cmake/dtk_hipify_mappings.json" \
+              "-DGFLAGS_LIBRARY=${gflags[0]}" "-DGLOG_LIBRARY=${glog[0]}"
+
+      - name: 上传 wheel
+        uses: actions/upload-artifact@v4
+        with:
+          name: fbgemm-gpu-dtk${{ matrix.dtk_version }}-torch${{ matrix.torch_version }}-py${{ matrix.py_version }}
+          path: build/rocm/wheels/fbgemm_gpu-*.whl
+          if-no-files-found: error
+
+      - name: 清理 workspace
+        if: always()
+        run: rm -rf "${GITHUB_WORKSPACE}"/* "${GITHUB_WORKSPACE}"/.[!.]* || true
+
+  test:
+    name: test (dtk${{ matrix.dtk_version }}, torch${{ matrix.torch_version }}, py${{ matrix.py_version }})
+    needs: build
+    # 2 卡池, 完整覆盖 merge_pooled_embeddings_test.py 与 tbe/cache/host_mapped_test.py 多卡用例
+    runs-on: hygon-bw1100-2card
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - dtk_version: "26.10"
+            pip_index_suffix: nightly/dtk2610/+simple/
+            torch_version: "2.14.1"
+            triton_version: "3.8.0"
+            py_version: "3.12"
+    env:
+      TORCH_VERSION: ${{ matrix.torch_version }}
+      TRITON_VERSION: ${{ matrix.triton_version }}
+      DTK_VERSION: ${{ matrix.dtk_version }}
+    container:
+      # DTK 基础镜像, 自带 /opt/dtk; 设备由 ARC job 模板注入
+      image: ${{ vars.HARBOR_SITE }}/hcu/base/dtk:${{ matrix.dtk_version }}-rockylinux8.6-py${{ matrix.py_version }}
+    steps:
+      - name: Checkout 测试用例
+        uses: actions/checkout@v4
+        with:
+          # base 仓库中的 PR head ref, 兼容 fork PR
+          ref: refs/pull/${{ github.event.pull_request.number }}/head
+          persist-credentials: false
+          sparse-checkout: |
+            fbgemm_gpu/test
+            fbgemm_gpu/requirements.txt
+
+      - name: 配置内网 pip 源
+        shell: bash
+        run: |
+          {
+            echo "PIP_INDEX_URL=${PYPI_URL}/${{ matrix.pip_index_suffix }}"
+            echo "PIP_TRUSTED_HOST=${PYPI_URL#*://}"
+          } >> "${GITHUB_ENV}"
+
+      - name: 安装 AICC
+        shell: bash
+        run: |
+          set -euo pipefail
+          wget -O /tmp/hcu_llvm_installer.sh "${RESOURCE_SERVER_URL}/ai_cc/Nightly/hcu_llvm_installer.sh"
+          bash /tmp/hcu_llvm_installer.sh
+          rm -f /tmp/hcu_llvm_installer.sh
+
+      - name: 下载 wheel
+        uses: actions/download-artifact@v4
+        with:
+          name: fbgemm-gpu-dtk${{ matrix.dtk_version }}-torch${{ matrix.torch_version }}-py${{ matrix.py_version }}
+          path: wheels
+
+      - name: 安装 torch、wheel 与测试依赖
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install --no-cache-dir \
+            "torch==${TORCH_VERSION}" \
+            "triton==${TRITON_VERSION}" \
+            pytest expecttest cloudpickle
+          python3 -m pip install --no-cache-dir -r fbgemm_gpu/requirements.txt
+          python3 -m pip install --no-cache-dir --force-reinstall --no-deps wheels/fbgemm_gpu-*.whl
+
+      - name: 运行 fbgemm_gpu 单元测试
+        env:
+          PYTHONIOENCODING: utf-8
+          PYTHONUNBUFFERED: "1"
+          FBGEMM_TEST_WITH_ROCM: "1"
+          FBGEMM_TBE_ROCM_INFERENCE_PACKED_BAGS: "1"
+          FBGEMM_TBE_ENSEMBLE_ROWWISE_ADAGRAD: "1"
+          TORCH_SHOW_CPP_STACKTRACES: "1"
+          HSA_XNACK: "1"
+        shell: bash
+        run: |
+          set -eo pipefail
+          if [ -f /opt/rh/gcc-toolset-13/enable ]; then
+            # shellcheck disable=SC1091
+            source /opt/rh/gcc-toolset-13/enable
+          fi
+          # shellcheck disable=SC1091
+          source /opt/dtk/env.sh
+          export LD_LIBRARY_PATH="/opt/mpi/lib:${LD_LIBRARY_PATH:-}"
+
+          LOG_DIR="${GITHUB_WORKSPACE}/test_logs"
+          mkdir -p "${LOG_DIR}"
+          SUMMARY_LOG="${LOG_DIR}/summary.txt"
+
+          # 切入 test 子目录后再 import, 避免工作目录下 fbgemm_gpu/ 遮蔽已安装的 wheel
+          cd "${GITHUB_WORKSPACE}/fbgemm_gpu/test"
+
+          # 基础导入与设备校验
+          python3 -c "import torch, fbgemm_gpu; print('target:', fbgemm_gpu.__target__, 'variant:', fbgemm_gpu.__variant__, 'gpus:', torch.cuda.device_count()); assert fbgemm_gpu.__target__ == 'default'; assert fbgemm_gpu.__variant__ == 'rocm'; assert torch.cuda.is_available()"
+
+          # 对齐上游 ROCm CI 的忽略列表
+          IGNORE=(
+            "./batched_unary_embeddings_test.py"
+            "./sll/triton_sll_test.py"
+            "./tbe/cache/uvm_test.py"
+            "./tbe/cache/copy_test.py"
+            "./tbe/training/store_prefetched_tensors_test.py"
+            "./sparse/index_select_test.py"
+          )
+
+          PYTEST_ARGS=(
+            -v -rsx -s
+            -W ignore::pytest.PytestCollectionWarning
+            -W ignore::DeprecationWarning
+          )
+
+          FAILED_FILES=()
+
+          for f in $(find . -type f -name '*_test.py' | sort); do
+            skip=0
+            for ig in "${IGNORE[@]}"; do
+              if [[ "$f" == "$ig" ]]; then
+                skip=1
+                break
+              fi
+            done
+            if [[ $skip -eq 1 ]]; then
+              echo "SKIP $f" | tee -a "${SUMMARY_LOG}"
+              continue
+            fi
+
+            safe_name=$(echo "${f#./}" | tr '/' '_')
+            file_log="${LOG_DIR}/${safe_name}.log"
+
+            echo "=== Running $f ===" | tee -a "${SUMMARY_LOG}"
+            if python3 -m pytest "${PYTEST_ARGS[@]}" --cache-clear "$f" 2>&1 | tee "${file_log}"; then
+              echo "PASS $f" | tee -a "${SUMMARY_LOG}"
+            else
+              echo "RETRY(--lf) $f" | tee -a "${SUMMARY_LOG}"
+              if python3 -m pytest "${PYTEST_ARGS[@]}" --lf --last-failed-no-failures none "$f" 2>&1 | tee -a "${file_log}"; then
+                echo "PASS(retry) $f" | tee -a "${SUMMARY_LOG}"
+              else
+                echo "FAIL $f (log: ${file_log})" | tee -a "${SUMMARY_LOG}"
+                FAILED_FILES+=("$f")
+              fi
+            fi
+          done
+
+          echo "================ SUMMARY ================" | tee -a "${SUMMARY_LOG}"
+          echo "Total failed files: ${#FAILED_FILES[@]}" | tee -a "${SUMMARY_LOG}"
+          for f in "${FAILED_FILES[@]}"; do
+            echo "  FAIL: $f" | tee -a "${SUMMARY_LOG}"
+          done
+
+          if [[ ${#FAILED_FILES[@]} -gt 0 ]]; then
+            exit 1
+          fi
+
+      - name: 上传测试日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs-dtk${{ matrix.dtk_version }}-torch${{ matrix.torch_version }}-py${{ matrix.py_version }}
+          path: test_logs/
+          if-no-files-found: ignore
+
+      - name: 清理 workspace
+        if: always()
+        run: rm -rf "${GITHUB_WORKSPACE}"/* "${GITHUB_WORKSPACE}"/.[!.]* || true
