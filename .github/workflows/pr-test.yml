@@ -123,6 +123,7 @@ jobs:
           BUILD_FROM_NOVA=0 BUILD_ROCM_VERSION=7.2 \
             python3 setup.py bdist_wheel --dist-dir "${PWD}/../build/rocm/wheels" \
               --build-target default --build-variant rocm --package_channel release \
+              -- \
               "-DFBGEMM_HIPIFY_CUSTOM_MAP_FILE=${PWD}/cmake/dtk_hipify_mappings.json" \
               "-DGFLAGS_LIBRARY=${gflags[0]}" "-DGLOG_LIBRARY=${glog[0]}"
 
