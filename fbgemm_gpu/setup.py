@@ -218,6 +218,15 @@ class FbgemmGpuBuild:
         return pkg_vver
 
     def package_version(self):
+        if (
+            self.target() == "default"
+            and self.variant() == "rocm"
+            and self.args.package_channel == "release"
+            and getattr(torch.version, "__hcu_version__", None)
+        ):
+            # HCU release checkouts may not contain the upstream Git tags.
+            return "1.9.0+hcu"
+
         pkg_vver = self.variant_version()
 
         logging.debug("[SETUP.PY] Extracting the package version ...")
