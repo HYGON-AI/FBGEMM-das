@@ -38,7 +38,7 @@ permissions:
 
 env:
   PYPI_URL: ${{ vars.PYPI_URL }}
-  MAX_JOBS: "32"
+  CMAKE_BUILD_PARALLEL_LEVEL: "32"
   PYTORCH_ROCM_ARCH: "gfx936;gfx938"
 
 jobs:
@@ -47,7 +47,7 @@ jobs:
       group: release-nightly-hcu-${{ github.ref }}-dtk${{ matrix.dtk_version }}-torch${{ matrix.torch_version }}-py${{ matrix.py_version }}
       cancel-in-progress: true
     runs-on: hygon-build
-    timeout-minutes: 180
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix: ${{ github.event_name == 'workflow_dispatch' && fromJSON(format('{{"include":[{{"dtk_version":"{0}","torch_version":"{1}","triton_version":"{2}","py_version":"{3}"}}]}}', inputs.dtk_version, inputs.torch_version, inputs.triton_version, inputs.py_version)) || fromJSON('{"include":[{"dtk_version":"26.10","torch_version":"2.14.1","triton_version":"3.8.0","py_version":"3.12"}]}') }}
