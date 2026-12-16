@@ -4,7 +4,7 @@
 
 # 对构建产物执行 auditwheel repair, 生成 manylinux wheel
 # 用法: manylinux_repair.sh [输入目录=build/rocm/wheels] [输出目录=build/rocm/wheels-manylinux]
-# 依赖: 调用方需预先安装 auditwheel/patchelf
+# 依赖: 调用方需预先安装 auditwheel 与 patchelf, 产出 manylinux wheel 供 CI 测试与发布使用
 
 # DTK 运行环境 (HIP/ROCm 库路径); env.sh 可能引用未初始化的变量,
 # 必须在 set -u 之前加载, 否则报 unbound variable
