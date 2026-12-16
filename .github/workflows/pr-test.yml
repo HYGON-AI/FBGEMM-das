@@ -176,21 +176,10 @@ jobs:
         with:
           # base 仓库中的 PR head ref, 兼容 fork PR
           ref: refs/pull/${{ github.event.pull_request.number }}/head
-          fetch-depth: 0
           persist-credentials: false
           sparse-checkout: |
             fbgemm_gpu/test
             fbgemm_gpu/requirements.txt
-
-      - name: 合入最新 v1.9.0-hcu
-        shell: bash
-        run: |
-          set -euo pipefail
-          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
-          target_sha="$(git rev-parse origin/v1.9.0-hcu)"
-          git -c user.name='FBGEMM CI' -c user.email='ci@localhost' \
-              merge --no-edit "${target_sha}"
-          echo "Integrated v1.9.0-hcu ${target_sha}"
 
       - name: 配置内网 pip 源
         shell: bash
@@ -343,8 +332,8 @@ jobs:
   report:
     name: report
     needs: test
-    # 未打 ready hcu 标签时 test 会被 skipped, 此时不触发 report
-    if: ${{ always() && needs.test.result != 'skipped' }}
+    # 仅在 test 实际跑完 (success/failure) 时触发, 避免 skipped/cancelled 时误报红
+    if: ${{ always() && (needs.test.result == 'success' || needs.test.result == 'failure') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
