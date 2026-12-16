@@ -67,16 +67,16 @@ BUILD_FROM_NOVA=0 BUILD_ROCM_VERSION=7.2 \
 
 ### Package and Install
 
-The build writes the Core wheel to `build/rocm/wheels/` under the repository root. Install it from `fbgemm_gpu/`:
+The build writes the Core wheel (version `1.9.0+hcu`) to `build/rocm/wheels/` under the repository root. Run the install command from `fbgemm_gpu/`.
 
 ```bash
-python3 -m pip install ../build/rocm/wheels/fbgemm_gpu-1.9.0*.whl
+python3 -m pip install ../build/rocm/wheels/fbgemm_gpu-1.9.0+hcu-*.whl
 ```
 
 For a prebuilt Core wheel, use the same DTK environment. From a directory containing only the Core wheel for your Python version (`cp310` or `cp312`), run:
 
 ```bash
-python3 -m pip install ./fbgemm_gpu-1.9.0*.whl
+python3 -m pip install ./fbgemm_gpu-1.9.0+hcu-*.whl
 ```
 
 To use `torch.compile`, run `python3 -m pip install cloudpickle`.
