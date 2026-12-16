@@ -38,7 +38,7 @@ permissions:
 
 env:
   PYPI_URL: ${{ vars.PYPI_URL }}
-  CMAKE_BUILD_PARALLEL_LEVEL: "32"
+  CMAKE_BUILD_PARALLEL_LEVEL: "24"
   PYTORCH_ROCM_ARCH: "gfx936;gfx938"
 
 jobs:
@@ -119,7 +119,15 @@ jobs:
             python3 setup.py bdist_wheel --dist-dir "${PWD}/../build/rocm/wheels" \
               --build-target default --build-variant rocm --package_channel release \
               "-DFBGEMM_HIPIFY_CUSTOM_MAP_FILE=${PWD}/cmake/dtk_hipify_mappings.json" \
-              "-DGFLAGS_LIBRARY=${gflags[0]}" "-DGLOG_LIBRARY=${glog[0]}"
+              "-DGFLAGS_LIBRARY=${gflags[0]}" "-DGLOG_LIBRARY=${glog[0]}" \
+              '-DHIP_CLANG_FLAGS=-mllvm;-force-nest-loop-expansion-factor=1'
+
+      - name: 生成 manylinux wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install --no-cache-dir auditwheel patchelf
+          bash .github/scripts/manylinux_repair.sh build/rocm/wheels build/rocm/wheels-manylinux
 
       - name: CIUpload REPAIR
         shell: bash
@@ -133,7 +141,7 @@ jobs:
             --torch_version "${TORCH_VERSION}" \
             --git_commit "${WHEEL_COMMIT_SHA}" \
             --outputdir output \
-            -f build/rocm/wheels/fbgemm_gpu-*.whl
+            -f build/rocm/wheels-manylinux/fbgemm_gpu-*.whl
 
       - name: CIUpload NIGHTLY
         if: ${{ github.event_name == 'push' }}

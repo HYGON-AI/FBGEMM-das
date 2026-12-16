@@ -22,7 +22,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  CMAKE_BUILD_PARALLEL_LEVEL: "32"
+  CMAKE_BUILD_PARALLEL_LEVEL: "24"
   PYPI_URL: ${{ vars.PYPI_URL }}
   RESOURCE_SERVER_URL: ${{ vars.RESOURCE_SERVER_URL }}
   PYTORCH_ROCM_ARCH: "gfx936;gfx938"
@@ -50,6 +50,7 @@ jobs:
       TORCH_VERSION: ${{ matrix.torch_version }}
       TRITON_VERSION: ${{ matrix.triton_version }}
       DTK_VERSION: ${{ matrix.dtk_version }}
+      PY_VERSION: ${{ matrix.py_version }}
     container:
       # DTK 基础镜像, 自带 /opt/dtk 与 gcc-toolset-13; 设备与共享内存由 ARC job 模板注入
       image: ${{ vars.HARBOR_SITE }}/hcu/base/dtk:${{ matrix.dtk_version }}-rockylinux8.6-py${{ matrix.py_version }}
@@ -125,13 +126,21 @@ jobs:
             python3 setup.py bdist_wheel --dist-dir "${PWD}/../build/rocm/wheels" \
               --build-target default --build-variant rocm --package_channel release \
               "-DFBGEMM_HIPIFY_CUSTOM_MAP_FILE=${PWD}/cmake/dtk_hipify_mappings.json" \
-              "-DGFLAGS_LIBRARY=${gflags[0]}" "-DGLOG_LIBRARY=${glog[0]}"
+              "-DGFLAGS_LIBRARY=${gflags[0]}" "-DGLOG_LIBRARY=${glog[0]}" \
+              '-DHIP_CLANG_FLAGS=-mllvm;-force-nest-loop-expansion-factor=1'
+
+      - name: 生成 manylinux wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install --no-cache-dir auditwheel patchelf
+          bash .github/scripts/manylinux_repair.sh build/rocm/wheels build/rocm/wheels-manylinux
 
       - name: 上传 wheel
         uses: actions/upload-artifact@v4
         with:
           name: fbgemm-gpu-dtk${{ matrix.dtk_version }}-torch${{ matrix.torch_version }}-py${{ matrix.py_version }}
-          path: build/rocm/wheels/fbgemm_gpu-*.whl
+          path: build/rocm/wheels-manylinux/fbgemm_gpu-*.whl
           if-no-files-found: error
 
       - name: 清理 workspace
@@ -157,6 +166,7 @@ jobs:
       TORCH_VERSION: ${{ matrix.torch_version }}
       TRITON_VERSION: ${{ matrix.triton_version }}
       DTK_VERSION: ${{ matrix.dtk_version }}
+      PY_VERSION: ${{ matrix.py_version }}
     container:
       # DTK 基础镜像, 自带 /opt/dtk; 设备由 ARC job 模板注入
       image: ${{ vars.HARBOR_SITE }}/hcu/base/dtk:${{ matrix.dtk_version }}-rockylinux8.6-py${{ matrix.py_version }}
@@ -166,10 +176,21 @@ jobs:
         with:
           # base 仓库中的 PR head ref, 兼容 fork PR
           ref: refs/pull/${{ github.event.pull_request.number }}/head
+          fetch-depth: 0
           persist-credentials: false
           sparse-checkout: |
             fbgemm_gpu/test
             fbgemm_gpu/requirements.txt
+
+      - name: 合入最新 v1.9.0-hcu
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+          target_sha="$(git rev-parse origin/v1.9.0-hcu)"
+          git -c user.name='FBGEMM CI' -c user.email='ci@localhost' \
+              merge --no-edit "${target_sha}"
+          echo "Integrated v1.9.0-hcu ${target_sha}"
 
       - name: 配置内网 pip 源
         shell: bash
@@ -225,7 +246,8 @@ jobs:
           export LD_LIBRARY_PATH="/opt/mpi/lib:${LD_LIBRARY_PATH:-}"
 
           LOG_DIR="${GITHUB_WORKSPACE}/test_logs"
-          mkdir -p "${LOG_DIR}"
+          REPORT_DIR="${GITHUB_WORKSPACE}/reports"
+          mkdir -p "${LOG_DIR}" "${REPORT_DIR}"
           SUMMARY_LOG="${LOG_DIR}/summary.txt"
 
           # 切入 test 子目录后再 import, 避免工作目录下 fbgemm_gpu/ 遮蔽已安装的 wheel
@@ -244,8 +266,13 @@ jobs:
             "./sparse/index_select_test.py"
           )
 
+          # 规避 PyTorch 2.14 + DTK 26.10 多卡 expandable_segments:True 触发
+          # hipMemAddressReserve 虚拟地址预留上限 (256 GiB) 导致的 OOM
+          # 使用 junit_family=xunit1 确保 JUnit XML 带 file/line 供 PR 行内注解使用
           PYTEST_ARGS=(
             -v -rsx -s
+            -o junit_family=xunit1
+            -k "not test_all_to_one_device_spanning_multiple_expandable_segments"
             -W ignore::pytest.PytestCollectionWarning
             -W ignore::DeprecationWarning
           )
@@ -267,13 +294,14 @@ jobs:
 
             safe_name=$(echo "${f#./}" | tr '/' '_')
             file_log="${LOG_DIR}/${safe_name}.log"
+            xml_file="${REPORT_DIR}/dtk${DTK_VERSION}-torch${TORCH_VERSION}-py${PY_VERSION}-${safe_name%.py}.xml"
 
             echo "=== Running $f ===" | tee -a "${SUMMARY_LOG}"
-            if python3 -m pytest "${PYTEST_ARGS[@]}" --cache-clear "$f" 2>&1 | tee "${file_log}"; then
+            if python3 -m pytest "${PYTEST_ARGS[@]}" --cache-clear --junitxml="${xml_file}" "$f" 2>&1 | tee "${file_log}"; then
               echo "PASS $f" | tee -a "${SUMMARY_LOG}"
             else
               echo "RETRY(--lf) $f" | tee -a "${SUMMARY_LOG}"
-              if python3 -m pytest "${PYTEST_ARGS[@]}" --lf --last-failed-no-failures none "$f" 2>&1 | tee -a "${file_log}"; then
+              if python3 -m pytest "${PYTEST_ARGS[@]}" --lf --last-failed-no-failures none --junitxml="${xml_file}" "$f" 2>&1 | tee -a "${file_log}"; then
                 echo "PASS(retry) $f" | tee -a "${SUMMARY_LOG}"
               else
                 echo "FAIL $f (log: ${file_log})" | tee -a "${SUMMARY_LOG}"
@@ -292,6 +320,14 @@ jobs:
             exit 1
           fi
 
+      - name: 上传 JUnit XML
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-xml-dtk${{ matrix.dtk_version }}-torch${{ matrix.torch_version }}-py${{ matrix.py_version }}
+          path: reports/*.xml
+          if-no-files-found: error
+
       - name: 上传测试日志
         if: always()
         uses: actions/upload-artifact@v4
@@ -303,3 +339,29 @@ jobs:
       - name: 清理 workspace
         if: always()
         run: rm -rf "${GITHUB_WORKSPACE}"/* "${GITHUB_WORKSPACE}"/.[!.]* || true
+
+  report:
+    name: report
+    needs: test
+    # 未打 ready hcu 标签时 test 会被 skipped, 此时不触发 report
+    if: ${{ always() && needs.test.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+      pull-requests: write
+    steps:
+      - name: 下载 JUnit XML
+        uses: actions/download-artifact@v4
+        with:
+          pattern: junit-xml-*
+          merge-multiple: true
+          path: reports
+
+      - name: 发布单元测试结果
+        uses: EnricoMi/publish-unit-test-result-action@v2
+        with:
+          files: reports/*.xml
+          comment_title: FBGEMM PR 测试结果
+          check_name: FBGEMM 单元测试结果
