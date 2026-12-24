@@ -28,62 +28,46 @@ See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the pinned submodule so
 
 ### Requirements
 
-* DTK 26.10
+* DTK 26.10 with `hipcc` and device libraries for the target architectures. AICC is optional.
 * Python 3.10 or 3.12
 * PyTorch 2.14.1 for DTK 26.10
 * Triton 3.8.0 for DTK 26.10 and PyTorch 2.14.1
 
-### Prepare the Environment
-
-Run from the repository root with the listed PyTorch and Triton builds installed.
-
-```bash
-source /opt/rh/gcc-toolset-13/enable
-source /opt/dtk/env.sh
-export LD_LIBRARY_PATH="/opt/mpi/lib:${LD_LIBRARY_PATH:-}"
-```
-
 ### Build from Source
 
-The build detects the GPU architecture by default. To target `gfx936` explicitly, run `export PYTORCH_ROCM_ARCH=gfx936` before building.
-
-Run this Bash block from the repository root:
+With PyTorch and Triton installed, activate your GCC toolchain and build from the repository root. Adjust the example path as needed.
 
 ```bash
-python3 -m pip install -r fbgemm_gpu/requirements.txt
-git submodule update --init --recursive
-
-torch_libs=$(python3 -c 'import sysconfig; print(sysconfig.get_path("purelib") + "/torch.libs")')
-gflags=("$torch_libs"/libgflags-*.so*)
-glog=("$torch_libs"/libglog-*.so*)
-
-cd fbgemm_gpu &&
-BUILD_FROM_NOVA=0 BUILD_ROCM_VERSION=7.2 \
-    python3 setup.py bdist_wheel --dist-dir "$PWD/../build/rocm/wheels" \
-        --build-target default --build-variant rocm --package_channel release \
-        "-DFBGEMM_HIPIFY_CUSTOM_MAP_FILE=$PWD/cmake/dtk_hipify_mappings.json" \
-        "-DGFLAGS_LIBRARY=${gflags[0]}" "-DGLOG_LIBRARY=${glog[0]}"
+# source /opt/rh/gcc-toolset-13/enable
+bash build_hcu.sh
 ```
+
+The script loads DTK from `ROCM_PATH`, `DTKROOT`, or `/opt/dtk`, in that order. It prefers `aicc` and falls back to `hipcc` with limited nested loop expansion if the AICC toolchain is unavailable.
+
+The build detects the GPU architecture by default. To build for both `gfx936` and `gfx938`, run `PYTORCH_ROCM_ARCH='gfx936;gfx938' bash build_hcu.sh` instead. Set `CMAKE_BUILD_PARALLEL_LEVEL` to limit the number of parallel jobs.
 
 ### Package and Install
 
-The build writes the Core wheel (version `1.9.0+hcu`) to `build/rocm/wheels/` under the repository root. Run the install command from `fbgemm_gpu/`.
+Install the generated Core wheel from the repository root.
 
 ```bash
-python3 -m pip install ../build/rocm/wheels/fbgemm_gpu-1.9.0+hcu-*.whl
+python -m pip install build/rocm/wheels/fbgemm_gpu-1.9.0+hcu-*.whl
 ```
 
-For a prebuilt Core wheel, use the same DTK environment. From a directory containing only the Core wheel for your Python version (`cp310` or `cp312`), run:
+For a prebuilt wheel, run `python -m pip install ./fbgemm_gpu-1.9.0+hcu-*.whl` in a directory containing only the wheel for your Python version (`cp310` or `cp312`).
+
+Before importing FBGEMM, load DTK and the MPI libraries in your current shell.
 
 ```bash
-python3 -m pip install ./fbgemm_gpu-1.9.0+hcu-*.whl
+source "${ROCM_PATH:-${DTKROOT:-/opt/dtk}}/env.sh"
+export LD_LIBRARY_PATH="/opt/mpi/lib:${LD_LIBRARY_PATH:-}"
 ```
 
-To use `torch.compile`, run `python3 -m pip install cloudpickle`.
+To use `torch.compile`, run `python -m pip install cloudpickle`.
 
 ## Testing and Accuracy
 
-With the Core wheel installed and the DTK environment active, install `pytest` (`python3 -m pip install pytest`) and use the ROCm test commands in the [upstream FBGEMM GPU testing guide](fbgemm_gpu/docs/src/fbgemm_gpu/development/TestInstructions.rst).
+With the Core wheel installed and the DTK environment active, install `pytest` (`python -m pip install pytest`) and use the ROCm test commands in the [upstream FBGEMM GPU testing guide](fbgemm_gpu/docs/src/fbgemm_gpu/development/TestInstructions.rst).
 
 ## References
 
