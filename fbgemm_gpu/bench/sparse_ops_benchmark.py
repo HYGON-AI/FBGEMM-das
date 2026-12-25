@@ -602,7 +602,7 @@ def _gen_group_inputs_jagged(
     type=int,
     default=50,
     help="Number of warm-up iterations. Excluded from the exported Kineto trace "
-    "via the profiler schedule. Raised from 10 to 50 per AMD benchmarking "
+    "via the profiler schedule. Raised from 10 to 50 per benchmarking "
     "feedback for more reliable small-config measurements.",
 )
 @click.option(
