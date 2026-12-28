@@ -85,7 +85,8 @@ class CLI:
             if visible:
                 self._cli_outputs.append(result)
         except Exception as e:
-            logging.error(f'For cli {" ".join(cli)} we got exception {e}')
+            executable = cli[0] if cli else "<empty>"
+            logging.error("Failed to execute %s: %s", executable, e)
             result = CLIOutput(
                 cli=" ".join(cli),
                 stdout="",

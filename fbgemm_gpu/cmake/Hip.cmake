@@ -77,7 +77,7 @@ if(HIP_FOUND)
   else()
     set(hip_library_name hip_hcc)
   endif()
-  message("HIP library name: ${hip_library_name}")
+  message("HIP runtime library selected.")
 
   # TODO: hip_hcc has an interface include flag "-hc" which is only
   # recognizable by hcc, but not gcc and clang. Right now in our
